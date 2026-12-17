@@ -489,6 +489,20 @@ class DownloaderImpl(
                             }
                         )
             if (isExternalStream) continue
+            // Legacy FAILED tasks created before retry metadata (url/path tags)
+            // was introduced can never be retried and would sit in the queue as
+            // dead rows. Hide them and prune them from WorkManager so the queue
+            // stays clean. Genuine new failures always carry these tags.
+            if (
+                info.state == WorkInfo.State.FAILED &&
+                (
+                    info.tags.none { it.startsWith(TAG_URL_PREFIX) } ||
+                        info.tags.none { it.startsWith(TAG_PATH_PREFIX) }
+                )
+            ) {
+                workManager.cancelWorkById(info.id)
+                continue
+            }
 
             val status = mapWorkStateToStatus(info.state)
             val title =

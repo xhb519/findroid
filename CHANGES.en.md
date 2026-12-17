@@ -52,6 +52,7 @@ Downloads now run inside the app process to solve background interruptions.
 - External streams are no longer shown as standalone rows in the download queue: the queue filters out tasks tagged as external streams, leaving only the main video. They are still downloaded alongside the video and still count toward the concurrency limit.
 - Fixed legacy tasks still showing up: external-stream tasks created by older versions lack the external-stream tag and could not be hidden. The queue now identifies them by their `downloadId` linkage to a `mediastreams` database record, so both old and new external-stream tasks are hidden.
 - Authentication is now dual-channel: external-stream requests send both the `X-Emby-Token` header and the `api_key` query parameter (covering Jellyfin versions / reverse proxies that honour only one), without duplicating `api_key` when the delivery URL already contains it.
+- Clean up stale unretryable FAILED tasks: failures created before the retry feature lack URL/path tags, so Retry does nothing and they linger in the queue forever. The queue now hides and prunes such unretryable legacy failures from WorkManager; new tasks always carry complete tags and are unaffected.
 
 ### 1.8 Application name and version
 - `app_name` changed to `Findroid-zc` in default, Chinese and debug resources.
