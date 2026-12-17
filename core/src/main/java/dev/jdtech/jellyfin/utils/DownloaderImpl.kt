@@ -7,7 +7,11 @@ import android.os.Environment
 import android.os.StatFs
 import android.text.format.Formatter
 import androidx.core.net.toUri
+import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import dev.jdtech.jellyfin.core.R as CoreR
@@ -19,8 +23,10 @@ import dev.jdtech.jellyfin.models.FindroidSource
 import dev.jdtech.jellyfin.models.FindroidSources
 import dev.jdtech.jellyfin.models.FindroidTrickplayInfo
 import dev.jdtech.jellyfin.models.UiText
+import dev.jdtech.jellyfin.models.toFindroidEpisode
 import dev.jdtech.jellyfin.models.toFindroidEpisodeDto
 import dev.jdtech.jellyfin.models.toFindroidMediaStreamDto
+import dev.jdtech.jellyfin.models.toFindroidMovie
 import dev.jdtech.jellyfin.models.toFindroidMovieDto
 import dev.jdtech.jellyfin.models.toFindroidSeasonDto
 import dev.jdtech.jellyfin.models.toFindroidSegmentsDto
@@ -34,6 +40,7 @@ import dev.jdtech.jellyfin.settings.domain.AppPreferences
 import dev.jdtech.jellyfin.work.ImagesDownloaderWorker
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.Exception
 import kotlin.math.ceil
 import kotlinx.coroutines.coroutineScope
@@ -47,6 +54,11 @@ class DownloaderImpl(
     private val workManager: WorkManager,
 ) : Downloader {
     private val downloadManager = context.getSystemService(DownloadManager::class.java)
+
+    // Ids the user explicitly stopped. WorkManager keeps cancelled work rows for
+    // a while, and a just-cancelled worker can briefly still report RUNNING/
+    // FAILED; remembering the id makes such tasks vanish from the queue at once.
+    private val cancelledDownloadIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
 
     // TODO: We should probably move most (if not all) code to a worker.
     //  At this moment it is possible that some things are not downloaded due to the user leaving
@@ -90,20 +102,33 @@ class DownloaderImpl(
                     ),
                 )
             }
+            // Final path is the ".download" file (isDownloading() checks this suffix);
+            // the worker writes to a ".part" temp file and finalizes on completion.
+            val finalPath = path.path.orEmpty()
+            val downloadId = downloadIdFor(source.id)
+            val workName = idToWorkName(downloadId)
+            // A fresh enqueue of this id means a brand-new download request.
+            // Clear any stale "user cancelled" mark from a previous run so the
+            // new task shows up in the queue immediately.
+            cancelledDownloadIds.remove(downloadId)
+
             val request =
-                DownloadManager.Request(source.path.toUri())
-                    .setTitle(item.name)
-                    .setAllowedOverMetered(
-                        appPreferences.getValue(appPreferences.downloadOverMobileData),
+                OneTimeWorkRequestBuilder<FileDownloadWorker>()
+                    .setInputData(
+                        workDataOf(
+                            FileDownloadWorker.KEY_URL to source.path,
+                            FileDownloadWorker.KEY_FINAL_PATH to finalPath,
+                            FileDownloadWorker.KEY_TITLE to item.name,
+                            FileDownloadWorker.KEY_SOURCE_ID to source.id,
+                        ),
                     )
-                    .setAllowedOverRoaming(
-                        appPreferences.getValue(appPreferences.downloadWhenRoaming),
-                    )
-                    .setNotificationVisibility(
-                        DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED,
-                    )
-                    .setDestinationUri(path)
-            val downloadId = downloadManager.enqueue(request)
+                    .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                    .addTag(TAG_DOWNLOAD)
+                    .addTag(titleTag(item.name))
+                    .addTag(nextOrderTag())
+                    .addTag(dlidTag(downloadId))
+                    .build()
+            workManager.enqueueUniqueWork(workName, ExistingWorkPolicy.REPLACE, request)
 
             when (item) {
                 is FindroidMovie -> {
@@ -165,10 +190,109 @@ class DownloaderImpl(
     override suspend fun cancelDownload(item: FindroidItem, downloadId: Long) {
         val source =
             database.getSourceByDownloadId(downloadId)?.toFindroidSource(database) ?: return
-        if (source.downloadId != null) {
-            downloadManager.remove(source.downloadId!!)
-        }
+        // Remember the id so the queue drops this task immediately, then cancel
+        // the WorkManager job and any in-flight .part file.
+        cancelledDownloadIds.add(downloadId)
+        workManager.cancelUniqueWork(idToWorkName(downloadId))
+        val partFile = File(source.path + FileDownloadWorker.PART_SUFFIX)
+        if (partFile.exists()) partFile.delete()
         deleteItem(item, source)
+    }
+
+    override suspend fun cancelDownloadByWorkId(workId: String) {
+        val info =
+            try {
+                workManager.getWorkInfoById(UUID.fromString(workId)).get()
+            } catch (e: Exception) {
+                Timber.w(e, "Cannot resolve work $workId")
+                null
+            } ?: return
+        val downloadId =
+            info.tags.firstOrNull { it.startsWith(TAG_DLID_PREFIX) }
+                ?.removePrefix(TAG_DLID_PREFIX)
+                ?.toLongOrNull() ?: return
+        cleanupCancelledDownload(downloadId)
+    }
+
+    override suspend fun cancelAllDownloads() {
+        val infos = workManager.getWorkInfosByTag(TAG_DOWNLOAD).get()
+        // Only cancel what is actually in the queue. Completed downloads have
+        // lingering SUCCEEDED work rows; touching them would delete finished
+        // files and their database entries. Use the exact same predicate as the
+        // queue UI so "cancel all" matches what the user sees.
+        val activeInfos = infos.filter { isActiveDownload(it) }
+        // De-dupe: one item can have a video work + several external-stream works.
+        val ids =
+            activeInfos.mapNotNull { info ->
+                info.tags.firstOrNull { it.startsWith(TAG_DLID_PREFIX) }
+                    ?.removePrefix(TAG_DLID_PREFIX)
+                    ?.toLongOrNull()
+            }.distinct()
+        for (id in ids) cleanupCancelledDownload(id)
+        // Catch any legacy active work without our dlid tag: cancel it but do
+        // NOT touch finished downloads.
+        for (info in activeInfos) {
+            val hasDlid =
+                info.tags.any { it.startsWith(TAG_DLID_PREFIX) }
+            if (!hasDlid) workManager.cancelWorkById(info.id)
+        }
+    }
+
+    /**
+     * Cancel one download by its stable downloadId and remove all DB/file state
+     * so the item does not linger in a half-downloaded state. Works for both the
+     * main video source and external media streams (subtitles).
+     */
+    private suspend fun cleanupCancelledDownload(downloadId: Long) {
+        val source = database.getSourceByDownloadId(downloadId)
+        if (source != null) {
+            // Main video source: reuse the existing cascade which also removes
+            // the movie/episode from the downloads list.
+            val item =
+                try {
+                    val movie =
+                        try {
+                            database.getMovie(source.itemId)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    val episode =
+                        try {
+                            database.getEpisode(source.itemId)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    when {
+                        movie != null -> movie.toFindroidMovie(database, jellyfinRepository.getUserId())
+                        episode != null -> episode.toFindroidEpisode(database, jellyfinRepository.getUserId())
+                        else -> null
+                    }
+                } catch (e: Exception) {
+                    Timber.w(e, "Cannot reconstruct item for cancelled download $downloadId")
+                    null
+                }
+            if (item != null) {
+                cancelDownload(item, downloadId)
+                return
+            }
+        }
+
+        // External media stream (subtitle) or a source whose parent item is gone:
+        // just cancel the work, drop its files and clear the downloadId in the DB.
+        val stream = database.getMediaStreamByDownloadId(downloadId)
+        cancelledDownloadIds.add(downloadId)
+        workManager.cancelUniqueWork(idToWorkName(downloadId))
+        if (source != null) {
+            val partFile = File(source.path + FileDownloadWorker.PART_SUFFIX)
+            if (partFile.exists()) partFile.delete()
+            File(source.path).delete()
+            database.deleteSource(source.id)
+        } else if (stream != null) {
+            val partFile = File(stream.path + FileDownloadWorker.PART_SUFFIX)
+            if (partFile.exists()) partFile.delete()
+            File(stream.path).delete()
+            database.deleteMediaStream(stream.id)
+        }
     }
 
     override suspend fun deleteItem(item: FindroidItem, source: FindroidSource) {
@@ -216,40 +340,105 @@ class DownloaderImpl(
         if (downloadId == null) {
             return Pair(downloadStatus, progress)
         }
-        val query = DownloadManager.Query().setFilterById(downloadId)
-        downloadManager.query(query).use { cursor ->
-            if (cursor.moveToFirst()) {
-                downloadStatus =
-                    cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-                when (downloadStatus) {
-                    DownloadManager.STATUS_RUNNING -> {
-                        val totalBytes =
-                            cursor.getLong(
-                                cursor.getColumnIndexOrThrow(
-                                    DownloadManager.COLUMN_TOTAL_SIZE_BYTES,
-                                ),
-                            )
-                        if (totalBytes > 0) {
-                            val downloadedBytes =
-                                cursor.getLong(
-                                    cursor.getColumnIndexOrThrow(
-                                        DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR,
-                                    ),
-                                )
-                            progress = downloadedBytes.times(100).div(totalBytes).toInt()
-                        }
-                    }
-
-                    DownloadManager.STATUS_SUCCESSFUL -> {
-                        progress = 100
-                    }
-                }
-            } else {
-                downloadStatus = DownloadManager.STATUS_FAILED
-            }
+        // Map our work name back to a WorkManager job and translate its state to
+        // the DownloadManager status constants the UI already understands.
+        val workName = idToWorkName(downloadId)
+        val workInfos =
+            workManager.getWorkInfosForUniqueWork(workName).get()
+        val info = workInfos.firstOrNull()
+        if (info == null) {
+            // No work record: either finished long ago or cancelled.
+            return Pair(DownloadManager.STATUS_FAILED, -1)
         }
+        downloadStatus =
+            when (info.state) {
+                WorkInfo.State.ENQUEUED -> DownloadManager.STATUS_PENDING
+                WorkInfo.State.BLOCKED -> DownloadManager.STATUS_PENDING
+                WorkInfo.State.RUNNING -> DownloadManager.STATUS_RUNNING
+                WorkInfo.State.SUCCEEDED -> DownloadManager.STATUS_SUCCESSFUL
+                WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> DownloadManager.STATUS_FAILED
+            }
+        val downloaded = info.progress.getLong(FileDownloadWorker.KEY_DOWNLOADED, -1L)
+        val total = info.progress.getLong(FileDownloadWorker.KEY_TOTAL, -1L)
+        progress =
+            when {
+                info.state == WorkInfo.State.SUCCEEDED -> 100
+                downloaded >= 0 && total > 0 -> downloaded.times(100).div(total).toInt()
+                else -> -1
+            }
         return Pair(downloadStatus, progress)
     }
+
+    /**
+     * A work item is an "active queue task" only if it is still pending/running/
+     * failed and was not completed or cancelled by the user. Both the queue UI
+     * and "cancel all" must use this same rule so we never touch finished
+     * downloads (whose work rows linger in WorkManager after completion).
+     */
+    private fun isActiveDownload(info: WorkInfo): Boolean {
+        if (
+            info.state == WorkInfo.State.SUCCEEDED ||
+            info.state == WorkInfo.State.CANCELLED
+        ) {
+            return false
+        }
+        val dlid =
+            info.tags.firstOrNull { it.startsWith(TAG_DLID_PREFIX) }
+                ?.removePrefix(TAG_DLID_PREFIX)
+                ?.toLongOrNull()
+        // A just-cancelled worker may still briefly report RUNNING/ENQUEUED/
+        // FAILED before WorkManager persists CANCELLED.
+        return dlid == null || !cancelledDownloadIds.contains(dlid)
+    }
+
+    override suspend fun getDownloadQueue(): List<DownloadTaskInfo> {
+        val workInfos = workManager.getWorkInfosByTag(TAG_DOWNLOAD).get()
+        val result = mutableListOf<DownloadTaskInfo>()
+        for (info in workInfos) {
+            if (!isActiveDownload(info)) continue
+
+            val status = mapWorkStateToStatus(info.state)
+            val title =
+                info.tags.firstOrNull { it.startsWith(TAG_TITLE_PREFIX) }
+                    ?.removePrefix(TAG_TITLE_PREFIX) ?: "Download"
+            val order =
+                info.tags.firstOrNull { it.startsWith(TAG_ORDER_PREFIX) }
+                    ?.removePrefix(TAG_ORDER_PREFIX)
+                    ?.toLongOrNull() ?: Long.MAX_VALUE
+            val downloaded = info.progress.getLong(FileDownloadWorker.KEY_DOWNLOADED, -1L)
+            val total = info.progress.getLong(FileDownloadWorker.KEY_TOTAL, -1L)
+            val speed = info.progress.getLong(FileDownloadWorker.KEY_SPEED, 0L)
+            val progress =
+                if (downloaded >= 0 && total > 0) {
+                    downloaded.times(100).div(total).toInt().coerceIn(0, 100)
+                } else {
+                    0
+                }
+            result.add(
+                DownloadTaskInfo(
+                    workId = info.id.toString(),
+                    title = title,
+                    status = status,
+                    progress = progress,
+                    downloadedBytes = downloaded.coerceAtLeast(0),
+                    totalBytes = total.coerceAtLeast(0),
+                    speedBytesPerSec = speed.coerceAtLeast(0),
+                    order = order,
+                ),
+            )
+        }
+        // Oldest-added first (FIFO). Items with no order tag (legacy work)
+        // fall to the bottom via their Long.MAX_VALUE order.
+        return result.sortedBy { it.order }
+    }
+
+    private fun mapWorkStateToStatus(state: WorkInfo.State): Int =
+        when (state) {
+            WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> DownloadManager.STATUS_PENDING
+            WorkInfo.State.RUNNING -> DownloadManager.STATUS_RUNNING
+            WorkInfo.State.SUCCEEDED -> DownloadManager.STATUS_SUCCESSFUL
+            WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> DownloadManager.STATUS_FAILED
+        }
 
     private suspend fun downloadExternalMediaStreams(
         item: FindroidItem,
@@ -263,21 +452,30 @@ class DownloaderImpl(
                 Uri.fromFile(
                     File(storageLocation, "downloads/${item.id}.${source.id}.$id.download"),
                 )
+            val streamFinalPath = streamPath.path.orEmpty()
             database.insertMediaStream(
-                mediaStream.toFindroidMediaStreamDto(id, source.id, streamPath.path.orEmpty()),
+                mediaStream.toFindroidMediaStreamDto(id, source.id, streamFinalPath),
             )
+            val downloadId = downloadIdFor(id.toString())
+            val workName = idToWorkName(downloadId)
+            cancelledDownloadIds.remove(downloadId)
             val request =
-                DownloadManager.Request(mediaStream.path!!.toUri())
-                    .setTitle(mediaStream.title)
-                    .setAllowedOverMetered(
-                        appPreferences.getValue(appPreferences.downloadOverMobileData),
+                OneTimeWorkRequestBuilder<FileDownloadWorker>()
+                    .setInputData(
+                        workDataOf(
+                            FileDownloadWorker.KEY_URL to mediaStream.path,
+                            FileDownloadWorker.KEY_FINAL_PATH to streamFinalPath,
+                            FileDownloadWorker.KEY_TITLE to mediaStream.title,
+                            FileDownloadWorker.KEY_MEDIA_STREAM_ID to id.toString(),
+                        ),
                     )
-                    .setAllowedOverRoaming(
-                        appPreferences.getValue(appPreferences.downloadWhenRoaming),
-                    )
-                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_HIDDEN)
-                    .setDestinationUri(streamPath)
-            val downloadId = downloadManager.enqueue(request)
+                    .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                    .addTag(TAG_DOWNLOAD)
+                    .addTag(titleTag(mediaStream.title))
+                    .addTag(nextOrderTag())
+                    .addTag(dlidTag(downloadId))
+                    .build()
+            workManager.enqueueUniqueWork(workName, ExistingWorkPolicy.REPLACE, request)
             database.setMediaStreamDownloadId(id, downloadId)
         }
     }
@@ -325,5 +523,27 @@ class DownloaderImpl(
                 .build()
 
         workManager.enqueue(downloadImagesRequest)
+    }
+
+    companion object {
+        private const val TAG_DOWNLOAD = "findroid_file_download"
+        private const val TAG_TITLE_PREFIX = "findroid_title_"
+        private const val TAG_ORDER_PREFIX = "findroid_order_"
+        private const val TAG_DLID_PREFIX = "findroid_dlid_"
+
+        private fun titleTag(title: String): String = "$TAG_TITLE_PREFIX$title"
+        private fun dlidTag(downloadId: Long): String = "$TAG_DLID_PREFIX$downloadId"
+
+        // Starts from wall-clock time so ordering survives process restarts,
+        // and increments per enqueue so items added in the same millisecond
+        // still keep a strict first-in-first-out order.
+        private val orderSequence = AtomicLong(System.currentTimeMillis())
+        private fun nextOrderTag(): String = "$TAG_ORDER_PREFIX${orderSequence.incrementAndGet()}"
+
+        // Stable mapping between our Long downloadId (stored in the DB) and the
+        // WorkManager unique work name, so getProgress/cancel can find the job.
+        private fun downloadIdFor(key: String): Long = key.hashCode().toLong()
+
+        private fun idToWorkName(downloadId: Long): String = "findroid_dl_$downloadId"
     }
 }

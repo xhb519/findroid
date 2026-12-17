@@ -49,6 +49,7 @@ import dev.jdtech.jellyfin.models.FindroidShow
 import dev.jdtech.jellyfin.navigation.navigateOrReuse
 import dev.jdtech.jellyfin.navigation.resumedAction
 import dev.jdtech.jellyfin.presentation.film.CollectionScreen
+import dev.jdtech.jellyfin.presentation.film.DownloadQueueScreen
 import dev.jdtech.jellyfin.presentation.film.DownloadsScreen
 import dev.jdtech.jellyfin.presentation.film.EpisodeScreen
 import dev.jdtech.jellyfin.presentation.film.FavoritesScreen
@@ -468,7 +469,11 @@ private fun EntryProviderScope<NavKey>.mainEntries(
                         item,
                     )
                 },
+            onViewTasks = dropUnlessResumed { navigator.navigate(DownloadQueueRoute) },
         )
+    }
+    entry<DownloadQueueRoute> {
+        DownloadQueueScreen(navigateBack = dropUnlessResumed { navigator.goBack() })
     }
     entry<LibraryRoute> { key ->
         LibraryScreen(

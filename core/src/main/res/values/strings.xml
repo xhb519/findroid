@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name" translatable="false">Findroid</string>
+    <string name="app_name" translatable="false">Findroid-zc</string>
     <string name="app_description">Third-party native Jellyfin app</string>
     <string name="jellyfin_banner">Jellyfin banner</string>
     <string name="remove">Remove</string>
@@ -109,4 +109,22 @@
     <string name="download_paused">Paused</string>
     <string name="download_downloading">Downloading…</string>
     <string name="download_failed">Failed to download</string>
+    <string name="batch_download">Download all</string>
+    <string name="batch_delete">Delete all downloads</string>
+    <string name="batch_delete_message">Delete all downloaded episodes of this season from your device?</string>
+    <string name="batch_download_nothing">No episodes available to download</string>
+    <string name="batch_delete_nothing">No downloaded episodes in this season</string>
+    <string name="batch_download_result">Started %1$d download(s), %2$d failed</string>
+    <string name="batch_delete_result">Deleted %1$d download(s), %2$d failed</string>
+    <string name="batch_download_progress">Downloading %1$d of %2$d</string>
+    <string name="download_channel_name">Downloads</string>
+    <string name="download_keepalive_title">Downloading in background</string>
+    <string name="download_keepalive_text">Keeping your device awake so downloads can finish</string>
+    <string name="title_download_queue">Download queue</string>
+    <string name="view_download_tasks">View download tasks</string>
+    <string name="no_download_tasks">No active download tasks</string>
+    <string name="download_speed">%1$s/s</string>
+    <string name="cancel_all_downloads">Cancel all</string>
+    <string name="cancel_all_downloads_message">Cancel all active download tasks?</string>
+    <string name="cancel_this_download">Cancel this download</string>
 </resources>

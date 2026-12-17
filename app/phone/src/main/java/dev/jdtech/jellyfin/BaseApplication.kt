@@ -22,8 +22,14 @@ import coil3.request.crossfade
 import coil3.svg.SvgDecoder
 import com.google.android.material.color.DynamicColors
 import dagger.hilt.android.HiltAndroidApp
+import dev.jdtech.jellyfin.database.ServerDatabaseDao
 import dev.jdtech.jellyfin.settings.domain.AppPreferences
+import dev.jdtech.jellyfin.utils.LegacyDownloadMigrator
 import dev.jdtech.jellyfin.utils.ReleaseTree
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import dev.jdtech.jellyfin.work.MpvCleanupWorker
 import dev.jdtech.jellyfin.work.SyncWorker
 import javax.inject.Inject
@@ -36,6 +42,10 @@ class BaseApplication : Application(), Configuration.Provider, SingletonImageLoa
     @Inject lateinit var appPreferences: AppPreferences
 
     @Inject lateinit var workerFactory: HiltWorkerFactory
+
+    @Inject lateinit var database: ServerDatabaseDao
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder().setWorkerFactory(workerFactory).build()
@@ -71,6 +81,10 @@ class BaseApplication : Application(), Configuration.Provider, SingletonImageLoa
         if (!appPreferences.getValue(appPreferences.mpvMigrated)) {
             scheduleMpvCleanup(workManager)
         }
+
+        // Fix up any finished downloads whose DB path still carries the
+        // ".download" suffix (they would otherwise show as "downloading" forever).
+        appScope.launch { LegacyDownloadMigrator.migrateIfNeeded(this@BaseApplication, database) }
     }
 
     @OptIn(ExperimentalCoilApi::class, ExperimentalTime::class)

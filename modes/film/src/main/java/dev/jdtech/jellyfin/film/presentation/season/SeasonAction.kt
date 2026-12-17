@@ -21,4 +21,10 @@ sealed interface SeasonAction {
     data class NavigateToItem(val item: FindroidItem) : SeasonAction
 
     data class NavigateToSeries(val seriesId: UUID) : SeasonAction
+
+    /** Enqueue downloads for every episode in the season that is not already downloaded. */
+    data class DownloadAll(val storageIndex: Int = 0) : SeasonAction
+
+    /** Delete local downloads for every downloaded episode in the season. */
+    data object DeleteAllDownloads : SeasonAction
 }

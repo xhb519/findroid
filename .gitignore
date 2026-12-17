@@ -28,6 +28,10 @@ render.experimental.xml
 *.jks
 *.keystore
 
+# Machine-specific local build scripts (may contain local paths / proxy settings)
+/build_local.bat
+/build_release.bat
+
 # Google Services (e.g. APIs or Firebase)
 google-services.json
 

@@ -24,6 +24,8 @@ import kotlinx.serialization.Serializable
 
 @Serializable data object DownloadsRoute : NavKey
 
+@Serializable data object DownloadQueueRoute : NavKey
+
 @Serializable
 data class LibraryRoute(
     val libraryId: String,

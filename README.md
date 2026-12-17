@@ -1,76 +1,100 @@
-![Findroid banner](images/findroid-banner.png)
+# Findroid-zc
 
-# Findroid
-![GitHub release (with filter)](https://img.shields.io/github/v/release/jarnedemeulemeester/findroid?style=for-the-badge)
-![GitHub repo stars](https://img.shields.io/github/stars/jarnedemeulemeester/findroid?style=for-the-badge)
-![GitHub issues](https://img.shields.io/github/issues/jarnedemeulemeester/findroid?style=for-the-badge)
-![GitHub pull requests](https://img.shields.io/github/issues-pr/jarnedemeulemeester/findroid?style=for-the-badge)
-![GitHub all releases](https://img.shields.io/github/downloads/jarnedemeulemeester/findroid/total?style=for-the-badge)
-![GitHub](https://img.shields.io/github/license/jarnedemeulemeester/findroid?style=for-the-badge)
+> **Unofficial customized fork** of [Findroid](https://github.com/jarnedemeulemeester/findroid). Maintained for personal use and not affiliated with the original author or project.
 
-Findroid is third-party Android application for Jellyfin that provides a native user interface to browse and play movies and series.
+[中文说明](README.zh-CN.md) · [详细更新记录（中文）](CHANGES.md) · [Detailed changelog (English)](CHANGES.en.md)
 
-Findroid requires Jellyfin server version 12.0 or higher.
+Findroid is a third-party native Android application for Jellyfin that lets you browse and play movies and series without using the Jellyfin web UI. A Jellyfin server **12.0 or newer** is required.
 
-I am developing this application in my spare time.
+This branch is **Findroid-zc V1.0** (`versionName 1.0`, `versionCode 36`). The debug build uses the package name `dev.jdtech.jellyfin.debug`, so it can be installed alongside the official Findroid app without a signature conflict.
 
-**This project is in its early stages so expect bugs.**
+## What is different in this fork
 
-[<img src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" alt="Get it on Google Play" height="80">](https://play.google.com/store/apps/details?id=dev.jdtech.jellyfin)
-[<img src="https://user-images.githubusercontent.com/32322857/219019331-027a6775-7362-44bb-a026-281f71e9b37b.png" alt="Available at Amazon Appstore" height="80">](https://www.amazon.com/gp/product/B0BTWC8DNZ)
-[<img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="80">](https://f-droid.org/packages/dev.jdtech.jellyfin)
-[<img src="https://gitlab.com/IzzyOnDroid/repo/-/raw/master/assets/IzzyOnDroid.png" alt="Get it on IzzyOnDroid" height="80">](https://apt.izzysoft.de/fdroid/index/apk/dev.jdtech.jellyfin)
+### Season page: batch download and batch delete
+- Added **Batch download** and **Batch delete** buttons on a season's episode list.
+- The buttons show how many episodes can be acted on, and stack vertically on narrow/portrait screens so the counts are never clipped.
+- The download button is enabled based on "not downloaded and not downloading" rather than the upstream `canDownload` flag.
+- A confirmation dialog and a result summary (succeeded / failed) are shown for both actions.
 
-## Screenshots
-| Home                                | Library                             | Movie                           | Season                            | Episode                             |
-|-------------------------------------|-------------------------------------|---------------------------------|-----------------------------------|-------------------------------------|
+### Self-hosted download engine (replaces Android `DownloadManager`)
+- Downloads are performed inside the app process with **OkHttp** and **WorkManager**, instead of the system `DownloadManager`.
+- Uses a `.part` temporary file and supports **HTTP Range resume** after interruption.
+- Foreground notification, `PARTIAL_WAKE_LOCK` and Wi-Fi lock keep long downloads alive in the background.
+- On completion the file is renamed, the `.download` suffix is removed and the database is updated, so the item correctly flips to the downloaded state.
+- Legacy `.download` records are migrated once on startup.
+
+### Download queue
+- At most **5 files download concurrently**; the rest wait in a FIFO queue.
+- A new **Download queue** screen is reachable from the Downloads page.
+- Each queued item shows title, status (downloading / waiting / failed), progress bar, percentage, downloaded/total size and live speed.
+- The queue refreshes once per second and is ordered by **add order (first in, first out)**.
+- Completed items are not shown in the queue; they appear in the normal downloads list.
+
+### Cancellation
+- Cancel a single file from its queue card, with database cleanup so no "downloading" zombie state remains.
+- **Cancel all** cancels only active/queued downloads and never touches already completed files.
+
+### Fixes
+- Fixed a startup/download crash on Android 14+ caused by a mismatched foreground service type.
+- Fixed the completed-download state not being reflected in the library.
+- Fixed clipped button counts on portrait screens.
+- Fixed cancelled tasks being shown as failed or left in the queue.
+- Fixed "Cancel all" deleting completed downloads.
+- Fixed re-downloading a previously cancelled item not appearing in the queue.
+
+See [CHANGES.en.md](CHANGES.en.md) for the full detailed list, including troubleshooting notes.
+
+## Upstream features retained
+
+The fork keeps the upstream feature set, including:
+
+- Native interface for movies, series, seasons and episodes (direct play, no transcoding)
+- ExoPlayer and mpv players with a wide range of video/audio/subtitle codecs
+- Offline playback, picture-in-picture, chapters, trickplay and intro/credits skip
+- Multi-language UI via Weblate
+
+Screenshots below are from the upstream project and may not reflect this fork's additions.
+
+| Home | Library | Movie | Season | Episode |
+|------|---------|-------|--------|---------|
 | ![Home](fastlane/metadata/android/en-US/images/phoneScreenshots/1_en-US.png) | ![Library](fastlane/metadata/android/en-US/images/phoneScreenshots/2_en-US.png) | ![Movie](fastlane/metadata/android/en-US/images/phoneScreenshots/3_en-US.png) | ![Season](fastlane/metadata/android/en-US/images/phoneScreenshots/4_en-US.png) | ![Episode](fastlane/metadata/android/en-US/images/phoneScreenshots/5_en-US.png) |
 
-## Features
-- Completely native interface
-- Supported media items: movies, series, seasons, episodes 
-  - Direct play only, (no transcoding)
-- Offline playback / downloads
-- ExoPlayer
-  - Video codecs: H.263, H.264, H.265, VP8, VP9, AV1 
-    - Support depends on Android device
-  - Audio codecs: Vorbis, Opus, FLAC, ALAC, PCM, MP3, AAC, AC-3, E-AC-3, DTS, DTS-HD, TrueHD 
-    - Support provided by ExoPlayer FFmpeg extension
-  - Subtitle codecs: SRT, VTT, SSA/ASS, PGSSUB
-    - SSA/ASS has limited styling support see [this issue](https://github.com/google/ExoPlayer/issues/8435)
-- mpv
-  - Container formats: mkv, mov, mp4, avi
-  - Video codecs: H.264, H.265, H.266, VP8, VP9, AV1
-  - Audio codecs: Opus, FLAC, MP3, AAC, AC-3, E-AC-3, TrueHD, DTS, DTS-HD
-  - Subtitle codecs: SRT, VTT, SSA/ASS, DVDSUB
-  - Optionally force software decoding when hardware decoding has issues.
-- Picture-in-picture mode
-- Media chapters
-  - Timeline markers
-  - Chapter navigation gestures
-- Trickplay
-- Media segments
-  - Skip button
-  - Auto skip
+## Build
 
-## Planned features
-- Android TV
-- Websocket connection (Syncplay)
-- Chromecast support
+Requirements: **JDK 17** and an Android SDK with the build tools/platform used by the project.
 
-## Translating
-[JDTech Weblate](https://weblate.jdtech.dev) is a self-hosted instance of Weblate where you can translate this project and future projects of mine.
+```bash
+export JAVA_HOME=/path/to/jdk17
+export ANDROID_HOME=/path/to/android-sdk
+./gradlew :app:phone:assembleLibreDebug
+```
 
-## Questions?
-We have a [Discord server](https://discord.gg/tg5VvTFwTV) to discuss future development or ask general questions.
+On Windows:
+
+```bat
+set JAVA_HOME=C:\path\to\jdk17
+set ANDROID_HOME=C:\path\to\android-sdk
+gradlew.bat :app:phone:assembleLibreDebug
+```
+
+The debug APK is written to:
+
+```text
+app/phone/build/outputs/apk/libre/debug/phone-libre-arm64-v8a-debug.apk
+```
+
+Install with `adb install -r <apk>`. The debug build is signed with the Android debug key: it is convenient for personal use but **should not be distributed as a public release**. If you publish an APK, build the release variant with your own signing key.
+
+Machine-specific local build scripts are intentionally not tracked; configure `JAVA_HOME` and `ANDROID_HOME` in your own environment.
+
+## Network and VPN note
+
+Whether downloads go through a VPN is decided by the device routing table and the Jellyfin address you configured, not by which process performs the download. With a split-tunnel VPN, only addresses inside the tunnel subnet are routed through it. Android 14+ may also require the **Local network / Nearby devices** permission for an app to reach a LAN server; grant it after installing or clearing app data.
+
+Details and a security assessment are in the [download notes](ENCRYPTION_ASSESSMENT.md).
 
 ## License
-This project is licensed under [GPLv3](LICENSE).
 
-The logo is a combination of the Jellyfin logo and the Android robot.
+This project is licensed under the [GPLv3](LICENSE), inherited from the upstream project. If you distribute a modified APK, you must make the corresponding source available under the same license.
 
-The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the Creative Commons 3.0 Attribution License.
-
-Android is a trademark of Google LLC.
-
-Google Play and the Google Play logo are trademarks of Google LLC.
+Findroid-zc is an independent fork. Jellyfin is a trademark of the Jellyfin project; Android and Google Play are trademarks of Google LLC. Use of upstream names or logos does not imply endorsement.

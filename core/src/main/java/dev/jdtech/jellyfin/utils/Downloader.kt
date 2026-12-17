@@ -13,7 +13,15 @@ interface Downloader {
 
     suspend fun cancelDownload(item: FindroidItem, downloadId: Long)
 
+    /** Cancel a single in-flight file identified by its WorkManager work id. */
+    suspend fun cancelDownloadByWorkId(workId: String)
+
+    /** Cancel every active download (video files and external streams). */
+    suspend fun cancelAllDownloads()
+
     suspend fun deleteItem(item: FindroidItem, source: FindroidSource)
 
     suspend fun getProgress(downloadId: Long?): Pair<Int, Int>
+
+    suspend fun getDownloadQueue(): List<DownloadTaskInfo>
 }
