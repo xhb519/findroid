@@ -283,6 +283,8 @@ class DownloaderImpl(
                 .putString(FileDownloadWorker.KEY_TITLE, title)
         sourceId?.let { inputBuilder.putString(FileDownloadWorker.KEY_SOURCE_ID, it) }
         mediaStreamId?.let { inputBuilder.putString(FileDownloadWorker.KEY_MEDIA_STREAM_ID, it) }
+        val authToken = info.tagValue(TAG_TOKEN_PREFIX)
+        authToken?.let { inputBuilder.putString(FileDownloadWorker.KEY_AUTH_TOKEN, it) }
 
         val request =
             OneTimeWorkRequestBuilder<FileDownloadWorker>()
@@ -298,6 +300,7 @@ class DownloaderImpl(
                 .let { builder ->
                     sourceId?.let { builder.addTag("$TAG_SOURCE_PREFIX$it") }
                     mediaStreamId?.let { builder.addTag("$TAG_STREAM_PREFIX$it") }
+                    authToken?.let { builder.addTag("$TAG_TOKEN_PREFIX$it") }
                     builder
                 }
                 .build()
@@ -464,6 +467,11 @@ class DownloaderImpl(
         val result = mutableListOf<DownloadTaskInfo>()
         for (info in workInfos) {
             if (!isActiveDownload(info)) continue
+            // External streams (subtitles/danmaku) are downloaded as separate
+            // workers but are tightly coupled to their parent video. Showing
+            // them as standalone queue rows is confusing (and their failures
+            // look like broken downloads), so hide them from the queue.
+            if (info.tags.any { it.startsWith(TAG_STREAM_PREFIX) }) continue
 
             val status = mapWorkStateToStatus(info.state)
             val title =
@@ -508,12 +516,27 @@ class DownloaderImpl(
             WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> DownloadManager.STATUS_FAILED
         }
 
+    /**
+     * Current server user's access token, needed to authenticate hand-built
+     * external stream URLs (subtitles/danmaku). The main video URL is generated
+     * by the SDK and already carries auth.
+     */
+    private suspend fun currentAuthToken(): String? =
+        try {
+            val serverId = appPreferences.getValue(appPreferences.currentServer)
+            serverId?.let { database.getServerCurrentUser(it)?.accessToken }
+        } catch (e: Exception) {
+            Timber.w(e, "Cannot read Jellyfin access token for external streams")
+            null
+        }
+
     private suspend fun downloadExternalMediaStreams(
         item: FindroidItem,
         source: FindroidSource,
         storageIndex: Int = 0,
     ) {
         val storageLocation = context.getExternalFilesDirs(null)[storageIndex]
+        val authToken = currentAuthToken()
         for (mediaStream in source.mediaStreams.filter { it.isExternal }) {
             val id = UUID.randomUUID()
             val streamPath =
@@ -535,6 +558,7 @@ class DownloaderImpl(
                             FileDownloadWorker.KEY_FINAL_PATH to streamFinalPath,
                             FileDownloadWorker.KEY_TITLE to mediaStream.title,
                             FileDownloadWorker.KEY_MEDIA_STREAM_ID to id.toString(),
+                            FileDownloadWorker.KEY_AUTH_TOKEN to authToken,
                         ),
                     )
                     .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
@@ -546,6 +570,13 @@ class DownloaderImpl(
                     .addTag("$TAG_URL_PREFIX${mediaStream.path}")
                     .addTag("$TAG_PATH_PREFIX$streamFinalPath")
                     .addTag("$TAG_STREAM_PREFIX$id")
+                    .let { builder ->
+                        if (!authToken.isNullOrBlank()) {
+                            builder.addTag("$TAG_TOKEN_PREFIX$authToken")
+                        } else {
+                            builder
+                        }
+                    }
                     .build()
             workManager.enqueueUniqueWork(workName, ExistingWorkPolicy.REPLACE, request)
             database.setMediaStreamDownloadId(id, downloadId)
@@ -608,6 +639,7 @@ class DownloaderImpl(
         private const val TAG_PATH_PREFIX = "findroid_path_"
         private const val TAG_SOURCE_PREFIX = "findroid_source_"
         private const val TAG_STREAM_PREFIX = "findroid_stream_"
+        private const val TAG_TOKEN_PREFIX = "findroid_token_"
 
         private fun titleTag(title: String): String = "$TAG_TITLE_PREFIX$title"
         private fun dlidTag(downloadId: Long): String = "$TAG_DLID_PREFIX$downloadId"

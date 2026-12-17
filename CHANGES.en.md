@@ -47,7 +47,11 @@ Downloads now run inside the app process to solve background interruptions.
 - A permanently failed task gets a **Retry** button on its queue card, which re-enqueues the same URL/path at the end of the queue — no need to delete and add it again.
 - Retrying also clears any stale cancellation marker for that task so it is not filtered out.
 
-### 1.7 Application name and version
+### 1.7 External subtitle/danmaku authentication + hiding external streams from the queue
+- External media streams (subtitles, danmaku) have hand-built URLs (`server address + deliveryUrl`) that previously carried no authentication, so plain OkHttp requests returned 401 and these tasks always failed. The worker now adds an `X-Emby-Token` header (token read from the current server user) and carries it in a tag so retries keep the auth.
+- External streams are no longer shown as standalone rows in the download queue: the queue filters out tasks tagged as external streams, leaving only the main video. They are still downloaded alongside the video and still count toward the concurrency limit.
+
+### 1.8 Application name and version
 - `app_name` changed to `Findroid-zc` in default, Chinese and debug resources.
 - `versionName 1.0`, `versionCode 36` (higher than the original to avoid a downgrade install failure).
 - Debug package name is `dev.jdtech.jellyfin.debug`, allowing side-by-side installation with the official app.

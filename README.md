@@ -38,6 +38,10 @@ This branch is **Findroid-zc V1.0** (`versionName 1.0`, `versionCode 36`). The d
 - Transient network/IO errors are retried automatically (2 retries with exponential backoff) and resume from the retained `.part` file.
 - A permanently failed task shows a **Retry** button in the queue, so you no longer need to delete it and add it again.
 
+### Subtitles and danmaku
+- External streams (subtitles/danmaku) are downloaded with the Jellyfin auth token, so they no longer fail with 401.
+- The queue only lists main video files; external streams are downloaded alongside the video but hidden from the queue.
+
 ### Fixes
 - Fixed a startup/download crash on Android 14+ caused by a mismatched foreground service type.
 - Fixed the completed-download state not being reflected in the library.
