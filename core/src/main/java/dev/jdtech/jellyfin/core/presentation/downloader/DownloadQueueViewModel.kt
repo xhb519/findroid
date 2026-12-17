@@ -44,6 +44,13 @@ class DownloadQueueViewModel @Inject constructor(private val downloader: Downloa
         }
     }
 
+    fun retry(workId: String) {
+        viewModelScope.launch {
+            downloader.retryDownloadByWorkId(workId)
+            refresh()
+        }
+    }
+
     fun cancelAll() {
         viewModelScope.launch {
             downloader.cancelAllDownloads()

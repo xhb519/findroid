@@ -34,6 +34,10 @@ This branch is **Findroid-zc V1.0** (`versionName 1.0`, `versionCode 36`). The d
 - Cancel a single file from its queue card, with database cleanup so no "downloading" zombie state remains.
 - **Cancel all** cancels only active/queued downloads and never touches already completed files.
 
+### Failure retry
+- Transient network/IO errors are retried automatically (2 retries with exponential backoff) and resume from the retained `.part` file.
+- A permanently failed task shows a **Retry** button in the queue, so you no longer need to delete it and add it again.
+
 ### Fixes
 - Fixed a startup/download crash on Android 14+ caused by a mismatched foreground service type.
 - Fixed the completed-download state not being reflected in the library.

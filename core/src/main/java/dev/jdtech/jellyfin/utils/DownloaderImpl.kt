@@ -7,6 +7,7 @@ import android.os.Environment
 import android.os.StatFs
 import android.text.format.Formatter
 import androidx.core.net.toUri
+import androidx.work.BackoffPolicy
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OutOfQuotaPolicy
@@ -40,6 +41,7 @@ import dev.jdtech.jellyfin.settings.domain.AppPreferences
 import dev.jdtech.jellyfin.work.ImagesDownloaderWorker
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.Exception
 import kotlin.math.ceil
@@ -123,10 +125,14 @@ class DownloaderImpl(
                         ),
                     )
                     .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
                     .addTag(TAG_DOWNLOAD)
                     .addTag(titleTag(item.name))
                     .addTag(nextOrderTag())
                     .addTag(dlidTag(downloadId))
+                    .addTag("$TAG_URL_PREFIX${source.path}")
+                    .addTag("$TAG_PATH_PREFIX$finalPath")
+                    .addTag("$TAG_SOURCE_PREFIX${source.id}")
                     .build()
             workManager.enqueueUniqueWork(workName, ExistingWorkPolicy.REPLACE, request)
 
@@ -236,6 +242,68 @@ class DownloaderImpl(
                 info.tags.any { it.startsWith(TAG_DLID_PREFIX) }
             if (!hasDlid) workManager.cancelWorkById(info.id)
         }
+    }
+
+    /**
+     * Re-enqueue a failed task using the original URL/path and its existing
+     * .part file, so the retry resumes instead of starting from zero. The task
+     * goes to the end of the queue like a newly added download.
+     */
+    override suspend fun retryDownloadByWorkId(workId: String): Boolean {
+        val info =
+            try {
+                workManager.getWorkInfoById(UUID.fromString(workId)).get()
+            } catch (e: Exception) {
+                Timber.w(e, "Cannot resolve work $workId")
+                null
+            } ?: return false
+        if (info.state != WorkInfo.State.FAILED) return false
+
+        val url = info.tagValue(TAG_URL_PREFIX)
+        val finalPath = info.tagValue(TAG_PATH_PREFIX)
+        if (url.isNullOrBlank() || finalPath.isNullOrBlank()) {
+            Timber.w("Cannot retry work $workId: missing url/path tags")
+            return false
+        }
+
+        val title = info.tagValue(TAG_TITLE_PREFIX) ?: "Download"
+        val sourceId = info.tagValue(TAG_SOURCE_PREFIX)
+        val mediaStreamId = info.tagValue(TAG_STREAM_PREFIX)
+        val dlid =
+            info.tagValue(TAG_DLID_PREFIX)?.toLongOrNull()
+                ?: workId.hashCode().toLong()
+        // A failed task is not a user cancellation; make sure no stale marker
+        // hides it when it is re-enqueued.
+        cancelledDownloadIds.remove(dlid)
+
+        val inputBuilder =
+            Data.Builder()
+                .putString(FileDownloadWorker.KEY_URL, url)
+                .putString(FileDownloadWorker.KEY_FINAL_PATH, finalPath)
+                .putString(FileDownloadWorker.KEY_TITLE, title)
+        sourceId?.let { inputBuilder.putString(FileDownloadWorker.KEY_SOURCE_ID, it) }
+        mediaStreamId?.let { inputBuilder.putString(FileDownloadWorker.KEY_MEDIA_STREAM_ID, it) }
+
+        val request =
+            OneTimeWorkRequestBuilder<FileDownloadWorker>()
+                .setInputData(inputBuilder.build())
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
+                .addTag(TAG_DOWNLOAD)
+                .addTag(titleTag(title))
+                .addTag(nextOrderTag())
+                .addTag(dlidTag(dlid))
+                .addTag("$TAG_URL_PREFIX$url")
+                .addTag("$TAG_PATH_PREFIX$finalPath")
+                .let { builder ->
+                    sourceId?.let { builder.addTag("$TAG_SOURCE_PREFIX$it") }
+                    mediaStreamId?.let { builder.addTag("$TAG_STREAM_PREFIX$it") }
+                    builder
+                }
+                .build()
+        workManager.enqueueUniqueWork(idToWorkName(dlid), ExistingWorkPolicy.REPLACE, request)
+        Timber.d("Retrying failed download $dlid (from work $workId)")
+        return true
     }
 
     /**
@@ -470,10 +538,14 @@ class DownloaderImpl(
                         ),
                     )
                     .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
                     .addTag(TAG_DOWNLOAD)
                     .addTag(titleTag(mediaStream.title))
                     .addTag(nextOrderTag())
                     .addTag(dlidTag(downloadId))
+                    .addTag("$TAG_URL_PREFIX${mediaStream.path}")
+                    .addTag("$TAG_PATH_PREFIX$streamFinalPath")
+                    .addTag("$TAG_STREAM_PREFIX$id")
                     .build()
             workManager.enqueueUniqueWork(workName, ExistingWorkPolicy.REPLACE, request)
             database.setMediaStreamDownloadId(id, downloadId)
@@ -530,9 +602,17 @@ class DownloaderImpl(
         private const val TAG_TITLE_PREFIX = "findroid_title_"
         private const val TAG_ORDER_PREFIX = "findroid_order_"
         private const val TAG_DLID_PREFIX = "findroid_dlid_"
+        // WorkInfo does not expose inputData in this WorkManager version, so the
+        // values needed to rebuild a failed request are also carried as tags.
+        private const val TAG_URL_PREFIX = "findroid_url_"
+        private const val TAG_PATH_PREFIX = "findroid_path_"
+        private const val TAG_SOURCE_PREFIX = "findroid_source_"
+        private const val TAG_STREAM_PREFIX = "findroid_stream_"
 
         private fun titleTag(title: String): String = "$TAG_TITLE_PREFIX$title"
         private fun dlidTag(downloadId: Long): String = "$TAG_DLID_PREFIX$downloadId"
+        private fun WorkInfo.tagValue(prefix: String): String? =
+            tags.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix)
 
         // Starts from wall-clock time so ordering survives process restarts,
         // and increments per enqueue so items added in the same millisecond

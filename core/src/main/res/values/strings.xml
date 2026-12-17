@@ -127,4 +127,5 @@
     <string name="cancel_all_downloads">Cancel all</string>
     <string name="cancel_all_downloads_message">Cancel all active download tasks?</string>
     <string name="cancel_this_download">Cancel this download</string>
+    <string name="retry_download">Retry download</string>
 </resources>

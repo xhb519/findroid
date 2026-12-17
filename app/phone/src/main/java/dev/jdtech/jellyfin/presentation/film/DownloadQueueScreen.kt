@@ -70,6 +70,7 @@ fun DownloadQueueScreen(
         tasks = tasks,
         navigateBack = navigateBack,
         onCancel = { viewModel.cancel(it) },
+        onRetry = { viewModel.retry(it) },
         onCancelAll = { viewModel.cancelAll() },
     )
 }
@@ -80,6 +81,7 @@ private fun DownloadQueueScreenLayout(
     tasks: List<DownloadTaskInfo>,
     navigateBack: () -> Unit,
     onCancel: (workId: String) -> Unit,
+    onRetry: (workId: String) -> Unit,
     onCancelAll: () -> Unit,
 ) {
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
@@ -180,6 +182,7 @@ private fun DownloadQueueScreenLayout(
                     DownloadTaskCard(
                         task = task,
                         onCancel = { pendingCancel = CancelTarget.One(task.workId) },
+                        onRetry = { onRetry(task.workId) },
                     )
                 }
             }
@@ -191,6 +194,7 @@ private fun DownloadQueueScreenLayout(
 private fun DownloadTaskCard(
     task: DownloadTaskInfo,
     onCancel: () -> Unit,
+    onRetry: () -> Unit,
 ) {
     val context = LocalContext.current
     val animatedProgress by
@@ -245,7 +249,7 @@ private fun DownloadTaskCard(
             Spacer(Modifier.height(MaterialTheme.spacings.small))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacings.small),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -273,6 +277,14 @@ private fun DownloadTaskCard(
                         )
                     }
                 }
+                if (task.status == DownloadManager.STATUS_FAILED) {
+                    FilledTonalIconButton(onClick = onRetry) {
+                        Icon(
+                            painter = painterResource(CoreR.drawable.ic_rotate_ccw),
+                            contentDescription = stringResource(CoreR.string.retry_download),
+                        )
+                    }
+                }
                 FilledTonalIconButton(onClick = onCancel) {
                     Icon(
                         painter = painterResource(CoreR.drawable.ic_trash),
@@ -292,6 +304,7 @@ private fun DownloadQueueScreenPreview() {
             tasks = emptyList(),
             navigateBack = {},
             onCancel = {},
+            onRetry = {},
             onCancelAll = {},
         )
     }

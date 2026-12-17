@@ -92,8 +92,7 @@ constructor(
                 Timber.d("Download finished: $completedPath")
                 Result.success(Data.Builder().putInt(KEY_PROGRESS, 100).build())
             } catch (e: IOException) {
-                Timber.e(e, "Download failed: $url")
-                Result.failure()
+                failureResult("Download failed: $url", e)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // Worker was cancelled by the user (or the system). Let it
                 // propagate so WorkManager marks the work CANCELLED instead of
@@ -101,8 +100,7 @@ constructor(
                 Timber.d(e, "Download cancelled: $url")
                 throw e
             } catch (e: Exception) {
-                Timber.e(e, "Unexpected download error: $url")
-                Result.failure()
+                failureResult("Unexpected download error: $url", e)
             } finally {
                 releaseLocks()
             }
@@ -225,6 +223,21 @@ constructor(
         }
     }
 
+    /**
+     * Transient network errors get a few automatic retries before the task is
+     * finally marked FAILED. The .part file is kept between attempts, so a retry
+     * resumes from the previous offset via HTTP Range instead of starting over.
+     * Permanently failed tasks are left for the user to retry from the queue UI.
+     */
+    private fun failureResult(reason: String, e: Exception): Result =
+        if (runAttemptCount < MAX_AUTO_RETRIES) {
+            Timber.w(e, "$reason; retrying (attempt $runAttemptCount)")
+            Result.retry()
+        } else {
+            Timber.e(e, "$reason; giving up after $runAttemptCount attempts")
+            Result.failure()
+        }
+
     private fun acquireLocks() {
         val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock =
@@ -315,6 +328,7 @@ constructor(
         private const val CHANNEL_ID = "findroid_file_download"
         private const val BUFFER_SIZE = 64 * 1024
         private const val PROGRESS_INTERVAL_MS = 500L
+        private const val MAX_AUTO_RETRIES = 2
 
         // Process-wide cap on simultaneous file transfers (including external
         // media streams). Workers beyond this limit wait on this gate.

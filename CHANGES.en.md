@@ -42,7 +42,12 @@ Downloads now run inside the app process to solve background interruptions.
 - Single cancel: each card has a delete button; after confirmation the file is cancelled and the database is cleaned up (movie/episode source or subtitle only), leaving no "downloading" zombie record.
 - Cancel all: cancels **all active tasks in the current queue**; already completed downloads are untouched.
 
-### 1.6 Application name and version
+### 1.6 Download failure retry
+- On network/IO errors the worker now performs **2 automatic retries** (exponential backoff starting at 10 seconds) before marking the task FAILED. The `.part` file is kept, so a retry resumes via HTTP Range instead of restarting.
+- A permanently failed task gets a **Retry** button on its queue card, which re-enqueues the same URL/path at the end of the queue — no need to delete and add it again.
+- Retrying also clears any stale cancellation marker for that task so it is not filtered out.
+
+### 1.7 Application name and version
 - `app_name` changed to `Findroid-zc` in default, Chinese and debug resources.
 - `versionName 1.0`, `versionCode 36` (higher than the original to avoid a downgrade install failure).
 - Debug package name is `dev.jdtech.jellyfin.debug`, allowing side-by-side installation with the official app.
