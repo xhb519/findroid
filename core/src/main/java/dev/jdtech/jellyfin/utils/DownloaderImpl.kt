@@ -471,7 +471,24 @@ class DownloaderImpl(
             // workers but are tightly coupled to their parent video. Showing
             // them as standalone queue rows is confusing (and their failures
             // look like broken downloads), so hide them from the queue.
-            if (info.tags.any { it.startsWith(TAG_STREAM_PREFIX) }) continue
+            // Use the database downloadId -> mediastreams association in addition
+            // to the tag: legacy failed tasks created before TAG_STREAM_PREFIX
+            // was introduced have no such tag but are still external streams.
+            val dlid =
+                info.tags.firstOrNull { it.startsWith(TAG_DLID_PREFIX) }
+                    ?.removePrefix(TAG_DLID_PREFIX)
+                    ?.toLongOrNull()
+            val isExternalStream =
+                info.tags.any { it.startsWith(TAG_STREAM_PREFIX) } ||
+                    (
+                        dlid != null &&
+                            try {
+                                database.getMediaStreamByDownloadId(dlid) != null
+                            } catch (e: Exception) {
+                                false
+                            }
+                        )
+            if (isExternalStream) continue
 
             val status = mapWorkStateToStatus(info.state)
             val title =

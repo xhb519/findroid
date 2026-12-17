@@ -50,6 +50,8 @@ Downloads now run inside the app process to solve background interruptions.
 ### 1.7 External subtitle/danmaku authentication + hiding external streams from the queue
 - External media streams (subtitles, danmaku) have hand-built URLs (`server address + deliveryUrl`) that previously carried no authentication, so plain OkHttp requests returned 401 and these tasks always failed. The worker now adds an `X-Emby-Token` header (token read from the current server user) and carries it in a tag so retries keep the auth.
 - External streams are no longer shown as standalone rows in the download queue: the queue filters out tasks tagged as external streams, leaving only the main video. They are still downloaded alongside the video and still count toward the concurrency limit.
+- Fixed legacy tasks still showing up: external-stream tasks created by older versions lack the external-stream tag and could not be hidden. The queue now identifies them by their `downloadId` linkage to a `mediastreams` database record, so both old and new external-stream tasks are hidden.
+- Authentication is now dual-channel: external-stream requests send both the `X-Emby-Token` header and the `api_key` query parameter (covering Jellyfin versions / reverse proxies that honour only one), without duplicating `api_key` when the delivery URL already contains it.
 
 ### 1.8 Application name and version
 - `app_name` changed to `Findroid-zc` in default, Chinese and debug resources.

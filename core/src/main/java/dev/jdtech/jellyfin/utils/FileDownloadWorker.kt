@@ -23,6 +23,7 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -115,11 +116,28 @@ constructor(
         }
     }
 
-    /** Build a request with the optional Jellyfin auth token attached. */
+    /**
+     * Build a request with the optional Jellyfin auth token attached.
+     *
+     * External streams are fetched with a bare OkHttp call. Jellyfin accepts
+     * auth either via the `X-Emby-Token` header or the `api_key` query param;
+     * different server versions / reverse proxies honour one or the other, so
+     * attach both to be safe. Do not duplicate `api_key` if the delivery URL
+     * already carries one.
+     */
     private fun requestBuilder(url: String): Request.Builder {
-        val builder = Request.Builder().url(url)
-        if (!authToken.isNullOrBlank()) {
-            builder.header("X-Emby-Token", authToken!!)
+        val token = authToken
+        val builder = Request.Builder()
+        if (!token.isNullOrBlank()) {
+            builder.header("X-Emby-Token", token)
+            val httpUrl = url.toHttpUrlOrNull()
+            if (httpUrl != null && httpUrl.queryParameter("api_key") == null) {
+                builder.url(httpUrl.newBuilder().addQueryParameter("api_key", token).build())
+            } else {
+                builder.url(url)
+            }
+        } else {
+            builder.url(url)
         }
         return builder
     }
